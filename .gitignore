@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+venv/
+.venv/
+env/
+.vscode/
+datasets/
+models/*.joblib
+*.csv
+*.xlsx
+*.xls
+models/
+*.joblib
