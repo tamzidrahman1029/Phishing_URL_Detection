@@ -1,5 +1,6 @@
 from pathlib import Path
 import time
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -9,13 +10,17 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.svm import LinearSVC
 from xgboost import XGBClassifier
 
+from url_features import FEATURE_SCHEMA_VERSION
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = BASE_DIR / "models"
 TABLES_DIR = BASE_DIR / "results" / "tables"
 
+POSITIVE_LABEL = 1
+NEGATIVE_LABEL = 0
+
 
 def build_models(random_state: int = 42) -> dict:
-    """Create the four ML models with sensible, research-friendly settings."""
     svm_base = LinearSVC(C=1.0, random_state=random_state, max_iter=2000)
     svm_calibrated = CalibratedClassifierCV(estimator=svm_base, cv=3, method="sigmoid")
 
@@ -44,8 +49,21 @@ def build_models(random_state: int = 42) -> dict:
     }
 
 
+def positive_class_probability(model, X) -> np.ndarray:
+    classes = list(getattr(model, "classes_", []))
+    if POSITIVE_LABEL not in classes:
+        raise ValueError(
+            f"Model has no positive class {POSITIVE_LABEL}; classes={classes}"
+        )
+    return np.asarray(model.predict_proba(X))[:, classes.index(POSITIVE_LABEL)]
+
+
 def train_and_save_for_dataset(dataset_key: str, payload: dict, selected_features: list[str]) -> list[dict]:
-    """Train all 4 models on GA-selected features, record times, and save models + predictions."""
+    feature_order = list(payload["feature_names"])
+    for feature in selected_features:
+        if feature not in feature_order:
+            raise ValueError(f"GA selected unknown feature: {feature}")
+
     X_train = payload["X_train_scaled"][selected_features].to_numpy()
     y_train = payload["y_train"].to_numpy()
     X_test = payload["X_test_scaled"][selected_features].to_numpy()
@@ -55,8 +73,10 @@ def train_and_save_for_dataset(dataset_key: str, payload: dict, selected_feature
     records = []
     saved_preds = {
         "dataset": payload["dataset_name"],
+        "dataset_key": dataset_key,
         "selected_features": selected_features,
         "y_test": y_test,
+        "label_convention": "1=phishing, 0=legitimate",
         "predictions": {},
     }
 
@@ -71,17 +91,25 @@ def train_and_save_for_dataset(dataset_key: str, payload: dict, selected_feature
 
         t_pred_start = time.perf_counter()
         y_pred = clf.predict(X_test)
-        y_prob = clf.predict_proba(X_test)[:, 1]
+        y_prob = positive_class_probability(clf, X_test)
         pred_time = time.perf_counter() - t_pred_start
 
+        classes = [int(c) for c in getattr(clf, "classes_", [])]
         model_file = MODELS_DIR / f"{dataset_key}_{model_name}.joblib"
         joblib.dump(
             {
                 "model": clf,
                 "model_name": model_name,
                 "dataset": payload["dataset_name"],
-                "features": selected_features,
+                "dataset_key": dataset_key,
+                "features": list(selected_features),
+                "feature_order": feature_order,
                 "scaler": payload["scaler"],
+                "positive_label": POSITIVE_LABEL,
+                "negative_label": NEGATIVE_LABEL,
+                "label_convention": "1=phishing, 0=legitimate",
+                "classes": classes,
+                "feature_schema_version": FEATURE_SCHEMA_VERSION,
             },
             model_file,
         )
@@ -102,7 +130,7 @@ def train_and_save_for_dataset(dataset_key: str, payload: dict, selected_feature
             "saved_model": model_file.name,
         })
 
-        print(f"  [{model_name:20s}] Train: {train_time:6.2f}s | Pred ({len(y_test)} rows): {pred_time:6.4f}s")
+        print(f"  [{model_name:20s}] Train: {train_time:6.2f}s | Pred ({len(y_test)} rows): {pred_time:6.4f}s | classes={classes}")
 
     joblib.dump(saved_preds, MODELS_DIR / f"preds_{dataset_key}.joblib")
     return records

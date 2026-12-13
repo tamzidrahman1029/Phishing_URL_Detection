@@ -6,10 +6,15 @@ venv/
 .venv/
 env/
 .vscode/
-datasets/
+datasets/*
 models/*.joblib
 *.csv
 *.xlsx
 *.xls
 models/
 *.joblib
+scratch/
+!datasets/extra_benign/
+!datasets/extra_benign/benign_urls.csv
+!datasets/extra_benign/README.md
+!results/tables/*.csv

@@ -23,7 +23,6 @@ GRAPHS_DIR = BASE_DIR / "results" / "graphs"
 
 
 def evaluate_dataset_models(dataset_key: str) -> list[dict]:
-    """Compute metrics and save CM, ROC, PR, and feature importance plots for one dataset."""
     preds_bundle = joblib.load(MODELS_DIR / f"preds_{dataset_key}.joblib")
     dataset_name = preds_bundle["dataset"]
     selected_features = preds_bundle["selected_features"]
@@ -34,7 +33,6 @@ def evaluate_dataset_models(dataset_key: str) -> list[dict]:
     roc_data = {}
     pr_data = {}
 
-    # 1. Confusion matrices (2x2 grid)
     fig_cm, axes_cm = plt.subplots(2, 2, figsize=(10, 8))
     axes_cm_flat = axes_cm.ravel()
 
@@ -95,7 +93,6 @@ def evaluate_dataset_models(dataset_key: str) -> list[dict]:
     fig_cm.savefig(cm_path, dpi=150)
     plt.close(fig_cm)
 
-    # 2. ROC curves
     fig_roc, ax_roc = plt.subplots(figsize=(7, 5))
     for model_name, (fpr_c, tpr_c, auc_val) in roc_data.items():
         ax_roc.plot(fpr_c, tpr_c, label=f"{model_name} (AUC={auc_val:.4f})")
@@ -109,7 +106,6 @@ def evaluate_dataset_models(dataset_key: str) -> list[dict]:
     fig_roc.savefig(roc_path, dpi=150)
     plt.close(fig_roc)
 
-    # 3. Precision-Recall curves
     fig_pr, ax_pr = plt.subplots(figsize=(7, 5))
     for model_name, (rec_c, prec_c, ap_val) in pr_data.items():
         ax_pr.plot(rec_c, prec_c, label=f"{model_name} (AP={ap_val:.4f})")
@@ -122,7 +118,6 @@ def evaluate_dataset_models(dataset_key: str) -> list[dict]:
     fig_pr.savefig(pr_path, dpi=150)
     plt.close(fig_pr)
 
-    # 4. Top-15 Feature Importance from Random Forest / XGBoost
     rf_bundle = joblib.load(MODELS_DIR / f"{dataset_key}_Random_Forest.joblib")
     rf_model = rf_bundle["model"]
     importances = getattr(rf_model, "feature_importances_", None)
@@ -140,6 +135,32 @@ def evaluate_dataset_models(dataset_key: str) -> list[dict]:
     return rows
 
 
+def threshold_analysis(dataset_key: str) -> pd.DataFrame:
+    preds_bundle = joblib.load(MODELS_DIR / f"preds_{dataset_key}.joblib")
+    dataset_name = preds_bundle["dataset"]
+    y_test = np.asarray(preds_bundle["y_test"])
+    rows = []
+    for model_name, info in preds_bundle["predictions"].items():
+        y_prob = np.asarray(info["y_prob"])
+        for threshold in (0.50, 0.60, 0.70, 0.80, 0.90, 0.95):
+            y_pred = (y_prob >= threshold).astype(int)
+            tn, fp, fn, tp = confusion_matrix(y_test, y_pred, labels=[0, 1]).ravel()
+            rows.append({
+                "dataset": dataset_name,
+                "model": model_name,
+                "threshold": threshold,
+                "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
+                "precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
+                "recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
+                "f1_score": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+                "FPR": round(float(fp / max(fp + tn, 1)), 4),
+                "FNR": round(float(fn / max(fn + tp, 1)), 4),
+                "FP": int(fp),
+                "FN": int(fn),
+            })
+    return pd.DataFrame(rows)
+
+
 def main() -> None:
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
     GRAPHS_DIR.mkdir(parents=True, exist_ok=True)
@@ -152,6 +173,13 @@ def main() -> None:
     out_csv = TABLES_DIR / "step7_model_evaluation.csv"
     eval_df.to_csv(out_csv, index=False)
 
+    threshold_df = pd.concat(
+        [threshold_analysis("phishbd"), threshold_analysis("phiusiil")],
+        ignore_index=True,
+    )
+    threshold_path = TABLES_DIR / "step7_threshold_analysis.csv"
+    threshold_df.to_csv(threshold_path, index=False)
+
     print("\n" + "=" * 80)
     print("STEP 7: MODEL PERFORMANCE EVALUATION SUMMARY")
     print("=" * 80)
@@ -161,6 +189,7 @@ def main() -> None:
     ]
     print(eval_df[cols_to_show].to_string(index=False))
     print(f"\nSaved evaluation table to: {out_csv}")
+    print(f"Saved threshold trade-off table to: {threshold_path}")
     print(f"Saved plots to: {GRAPHS_DIR}")
 
 

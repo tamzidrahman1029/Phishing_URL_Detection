@@ -20,7 +20,6 @@ def run_ga_for_dataset(
     alpha_penalty: float = 0.005,
     random_state: int = 42,
 ) -> tuple[list[str], dict]:
-    """Simple Genetic Algorithm for binary feature mask selection on X_train_scaled."""
     rng = np.random.default_rng(random_state)
     X_train = payload["X_train_scaled"]
     y_train = payload["y_train"].to_numpy()
@@ -29,7 +28,6 @@ def run_ga_for_dataset(
     feature_names = list(payload["feature_names"])
     n_features = len(feature_names)
 
-    # Use a fast, deterministic stratified subset for GA fitness evaluation (keeps runtime practical)
     max_ga_samples = 15000
     if len(y_train) > max_ga_samples:
         idx_1 = np.where(y_train == 1)[0]
@@ -66,7 +64,6 @@ def run_ga_for_dataset(
         fitness_cache[key] = fitness
         return fitness
 
-    # Baseline (all features) test performance
     t0 = time.perf_counter()
     base_clf = LogisticRegression(max_iter=500, random_state=random_state)
     base_clf.fit(X_train.to_numpy(), y_train)
@@ -74,7 +71,6 @@ def run_ga_for_dataset(
     base_acc = float(accuracy_score(y_test, base_pred))
     base_f1 = float(f1_score(y_test, base_pred, zero_division=0))
 
-    # Initialize population (ensure at least ~40% features active on average)
     population = (rng.random((population_size, n_features)) < 0.5).astype(int)
     for row in population:
         if row.sum() == 0:
@@ -90,23 +86,19 @@ def run_ga_for_dataset(
             best_fitness = float(fitnesses[gen_best_idx])
             best_mask = population[gen_best_idx].copy()
 
-        # Elitism: keep top 2 individuals
         elite_indices = np.argsort(fitnesses)[-2:]
         next_pop = [population[i].copy() for i in elite_indices]
 
         while len(next_pop) < population_size:
-            # Tournament selection (size 3)
             cands = rng.choice(population_size, size=3, replace=False)
             p1 = population[cands[int(np.argmax(fitnesses[cands]))]].copy()
 
             cands2 = rng.choice(population_size, size=3, replace=False)
             p2 = population[cands2[int(np.argmax(fitnesses[cands2]))]].copy()
 
-            # Single-point crossover
             cp = int(rng.integers(1, n_features))
             child = np.concatenate([p1[:cp], p2[cp:]])
 
-            # Bit-flip mutation
             mut_draw = rng.random(n_features) < mutation_rate
             child = np.where(mut_draw, 1 - child, child)
             if child.sum() == 0:
@@ -117,7 +109,6 @@ def run_ga_for_dataset(
         population = np.array(next_pop[:population_size], dtype=int)
         print(f"  [{payload['dataset_name']}] Generation {gen + 1}/{generations} | Best Fitness: {best_fitness:.4f} | Selected: {int(best_mask.sum())}/{n_features}")
 
-    # Final check on population after last generation
     final_fitnesses = np.array([evaluate_mask(ind) for ind in population])
     last_best_idx = int(np.argmax(final_fitnesses))
     if final_fitnesses[last_best_idx] > best_fitness:
@@ -127,7 +118,6 @@ def run_ga_for_dataset(
     selected_idx = np.where(best_mask == 1)[0]
     selected_features = [feature_names[i] for i in selected_idx]
 
-    # Selected features test performance
     ga_clf = LogisticRegression(max_iter=500, random_state=random_state)
     ga_clf.fit(X_train.iloc[:, selected_idx].to_numpy(), y_train)
     ga_pred = ga_clf.predict(X_test.iloc[:, selected_idx].to_numpy())

@@ -1,0 +1,3 @@
+dataset,model,total_test_samples,mean_risk_score,median_risk_score,Low_count,Medium_count,High_count,Critical_count,Critical_actual_phish_rate
+PhishBD_2026,XGBoost,26234,70.06,98.52,6522,1069,1462,17181,0.9831
+PhiUSIIL,XGBoost,20175,62.96,100.0,7458,3,27,12687,0.9995

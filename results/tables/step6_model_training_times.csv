@@ -1,0 +1,9 @@
+dataset,model,num_features,train_time_sec,pred_time_sec,saved_model
+PhishBD_2026,Logistic_Regression,35,0.7766,0.0098,phishbd_Logistic_Regression.joblib
+PhishBD_2026,Random_Forest,35,4.4506,0.3624,phishbd_Random_Forest.joblib
+PhishBD_2026,SVM,35,8.4404,0.031,phishbd_SVM.joblib
+PhishBD_2026,XGBoost,35,3.0637,0.0893,phishbd_XGBoost.joblib
+PhiUSIIL,Logistic_Regression,8,0.1665,0.0032,phiusiil_Logistic_Regression.joblib
+PhiUSIIL,Random_Forest,8,1.4417,0.2107,phiusiil_Random_Forest.joblib
+PhiUSIIL,SVM,8,0.5838,0.0125,phiusiil_SVM.joblib
+PhiUSIIL,XGBoost,8,1.3691,0.0521,phiusiil_XGBoost.joblib

@@ -12,7 +12,6 @@ GRAPHS_DIR = BASE_DIR / "results" / "graphs"
 
 
 def collect_confusion_matrices(dataset_key: str) -> tuple[pd.DataFrame, dict]:
-    """Compute TN, FP, FN, TP and rates for all saved models on a dataset."""
     bundle = joblib.load(MODELS_DIR / f"preds_{dataset_key}.joblib")
     dataset_name = bundle["dataset"]
     y_test = np.asarray(bundle["y_test"], dtype=int)
@@ -47,7 +46,6 @@ def collect_confusion_matrices(dataset_key: str) -> tuple[pd.DataFrame, dict]:
 
 
 def plot_confusion_grids(dataset_name: str, cm_dict: dict, out_path: Path) -> None:
-    """Plot a 2x2 heatmap grid of confusion matrices for all 4 models."""
     models = ["Logistic_Regression", "Random_Forest", "SVM", "XGBoost"]
     fig, axes = plt.subplots(2, 2, figsize=(10, 8))
     fig.suptitle(f"Confusion Matrices - {dataset_name}", fontsize=13, fontweight="bold")

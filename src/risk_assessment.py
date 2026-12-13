@@ -11,13 +11,11 @@ GRAPHS_DIR = BASE_DIR / "results" / "graphs"
 
 
 def probability_to_risk_score(probs: np.ndarray) -> np.ndarray:
-    """Convert model probability [0, 1] into a 0-100 risk score."""
     p = np.clip(np.asarray(probs, dtype=float), 0.0, 1.0)
     return np.round(p * 100.0, 2)
 
 
 def classify_risk_tier(scores: np.ndarray) -> list[str]:
-    """Map 0-100 risk scores into Low, Medium, High, or Critical risk tiers."""
     tiers = []
     for s in scores:
         if s < 25.0:
@@ -32,7 +30,6 @@ def classify_risk_tier(scores: np.ndarray) -> list[str]:
 
 
 def evaluate_risk_for_dataset(dataset_key: str, model_name: str = "XGBoost") -> tuple[pd.DataFrame, dict]:
-    """Compute risk scores & tiers on test predictions for a given dataset and model."""
     preds_bundle = joblib.load(MODELS_DIR / f"preds_{dataset_key}.joblib")
     dataset_name = preds_bundle["dataset"]
     y_test = np.asarray(preds_bundle["y_test"])
@@ -70,7 +67,6 @@ def evaluate_risk_for_dataset(dataset_key: str, model_name: str = "XGBoost") -> 
 
 
 def save_risk_plot(df_pbd: pd.DataFrame, df_phiu: pd.DataFrame) -> None:
-    """Save risk tier distribution bar chart for both datasets."""
     tier_order = ["Low", "Medium", "High", "Critical"]
     c1 = df_pbd["risk_tier"].value_counts().reindex(tier_order, fill_value=0)
     c2 = df_phiu["risk_tier"].value_counts().reindex(tier_order, fill_value=0)

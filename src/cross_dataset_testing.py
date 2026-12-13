@@ -56,13 +56,11 @@ def run_cross_experiment(
     train_label_name: str,
     test_label_name: str,
 ) -> list[dict]:
-    """Train on train_df (common features) and evaluate directly on unseen test_df."""
     X_train_raw = train_df[features].to_numpy()
     y_train = train_df["label"].to_numpy()
     X_test_raw = test_df[features].to_numpy()
     y_test = test_df["label"].to_numpy()
 
-    # Fit scaler ONLY on training dataset (no leakage from test dataset)
     scaler = StandardScaler()
     X_train = scaler.fit_transform(X_train_raw)
     X_test = scaler.transform(X_test_raw)
@@ -77,7 +75,10 @@ def run_cross_experiment(
     for model_name, clf in models.items():
         clf.fit(X_train, y_train)
         y_pred = clf.predict(X_test)
-        y_prob = clf.predict_proba(X_test)[:, 1]
+        classes = [int(c) for c in getattr(clf, "classes_", [])]
+        if 1 not in classes:
+            raise ValueError(f"{model_name}: model has no phishing class; classes={classes}")
+        y_prob = np.asarray(clf.predict_proba(X_test))[:, classes.index(1)]
 
         acc = accuracy_score(y_test, y_pred)
         prec = precision_score(y_test, y_pred, zero_division=0)
@@ -110,7 +111,6 @@ def run_cross_experiment(
 
 
 def save_cross_dataset_plot(df_res: pd.DataFrame) -> None:
-    """Save bar chart comparing F1 and Accuracy across Experiment 1 and Experiment 2."""
     GRAPHS_DIR.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 

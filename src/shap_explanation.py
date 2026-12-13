@@ -11,7 +11,6 @@ GRAPHS_DIR = BASE_DIR / "results" / "graphs"
 
 
 def compute_shap_or_fallback(dataset_key: str, max_samples: int = 1000) -> pd.DataFrame:
-    """Compute SHAP values for XGBoost (with safe fallback if shap is unavailable)."""
     bundle = joblib.load(MODELS_DIR / f"{dataset_key}_XGBoost.joblib")
     payload = joblib.load(MODELS_DIR / f"preprocessed_{dataset_key}.joblib")
 
@@ -31,14 +30,18 @@ def compute_shap_or_fallback(dataset_key: str, max_samples: int = 1000) -> pd.Da
 
         explainer = shap.TreeExplainer(model)
         shap_values = explainer.shap_values(X_sample)
+
         if isinstance(shap_values, list):
-            sv = np.asarray(shap_values[-1])
+            sv = np.asarray(shap_values[-1], dtype=float)
         else:
-            sv = np.asarray(shap_values)
+            sv = np.asarray(shap_values, dtype=float)
+            if sv.ndim == 3:
+                sv = sv[:, :, -1]
+        if sv.ndim != 2:
+            raise ValueError(f"Unexpected SHAP shape: {sv.shape}")
 
         mean_abs_shap = np.mean(np.abs(sv), axis=0)
 
-        # Save SHAP summary beeswarm/bar plot safely
         plt.figure(figsize=(9, 5))
         shap.summary_plot(sv, X_sample, feature_names=features, show=False, max_display=15)
         plt.title(f"SHAP Summary Plot (XGBoost) - {dataset_name}")
@@ -58,7 +61,6 @@ def compute_shap_or_fallback(dataset_key: str, max_samples: int = 1000) -> pd.Da
         "explanation_method": method_used,
     }).sort_values("mean_abs_importance", ascending=False).reset_index(drop=True)
 
-    # Save top-15 bar chart
     top15 = imp_df.head(15).iloc[::-1]
     plt.figure(figsize=(8, 5))
     plt.barh(top15["feature"], top15["mean_abs_importance"])

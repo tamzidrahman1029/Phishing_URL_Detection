@@ -1,0 +1,3 @@
+dataset,initial_rows,after_duplicates_removed,final_clean_rows,num_features,train_rows,test_rows,train_class_1,train_class_0,test_class_1,test_class_0,label_convention,source_file,augmented
+PhishBD_2026,131167,131167,131167,73,104933,26234,73453,31480,18364,7870,"1=phishing, 0=legitimate",PhishBD_2026_canonical.csv,False
+PhiUSIIL,101218,100872,100872,16,80697,20175,50793,29904,12699,7476,"1=phishing, 0=legitimate",PhiUSIIL_canonical.csv,False

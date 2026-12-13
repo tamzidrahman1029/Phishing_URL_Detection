@@ -1,0 +1,33 @@
+Validation run: 2026-12-14T04:22:22
+Checks: 15 | Failures: 0
+
+[PASS] Required files exist
+       14 required files found
+[PASS] Feature schema sizes and uniqueness
+       PhishBD=73, PhiUSIIL=16, Common=13
+[PASS] Canonical CSV columns
+       canonical CSV columns and order verified
+[PASS] Model bundles are compatible
+       all 8 model bundles are compatible
+[PASS] Label metadata is consistent
+       1=phishing / 0=legitimate metadata is consistent
+[PASS] Feature extraction is valid for both schemas
+       schemas, names and finite values verified
+[PASS] Feature parity report
+       PhiUSIIL parity ~100%; legacy PhishBD inconsistency documented
+[PASS] Held-out test metrics
+       phishbd: acc=0.9514, FPR=0.1141; phiusiil: acc=0.9992, FPR=0.0021
+[PASS] Cross-dataset bundle
+       13-feature cross-dataset bundle is consistent
+[PASS] Known safe URLs
+       all safe URLs predicted legitimate
+[PASS] End-to-end held-out URL spot check
+       phishbd: scored=250, skipped=0, end-to-end accuracy=0.9240, sample FPR=0.1750; phiusiil: scored=249, skipped=1, end-to-end accuracy=1.0000, sample FPR=0.0000
+[PASS] Known phishing URLs
+       all phishing URLs predicted phishing
+[PASS] Probability / risk mapping
+       probability, 0-100 score, tier and verdict agree
+[PASS] Invalid URL error handling
+       invalid inputs raise a friendly PredictionError
+[PASS] GUI imports
+       desktop_app.PhishingDetectorApp imported successfully

@@ -1,352 +1,561 @@
-from pathlib import Path
-import re
+from __future__ import annotations
+
+import sys
 import tkinter as tk
+from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox, ttk
-from urllib.parse import parse_qs, urlparse
-import joblib
-import numpy as np
-import pandas as pd
+from urllib.parse import urlparse
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-MODELS_DIR = BASE_DIR / "models"
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-SUSPICIOUS_KEYWORDS = {
-    "login", "verify", "update", "secure", "account", "banking",
-    "confirm", "signin", "free", "bonus", "urgent", "suspended",
-    "bkash", "nagad", "rocket", "dbbl", "brac", "gov", "bd", "wallet", "reset"
+from predictor import (
+    DATASETS,
+    PredictionError,
+    PredictionResult,
+    consensus_verdict,
+    inspect_bundle,
+    predict_all_models,
+    predict_url,
+)
+
+DATASET_CHOICES = ["PhiUSIIL", "PhishBD_2026"]
+DATASET_KEYS = {"PhishBD_2026": "phishbd", "PhiUSIIL": "phiusiil"}
+
+MODEL_CHOICES = ["XGBoost", "Random Forest", "Logistic Regression", "SVM"]
+MODEL_KEYS = {
+    "XGBoost": "XGBoost",
+    "Random Forest": "Random_Forest",
+    "Logistic Regression": "Logistic_Regression",
+    "SVM": "SVM",
 }
 
-FREE_TLDS = {"tk", "ml", "ga", "cf", "gq", "top", "xyz", "click", "work", "pw"}
+SAFE_SAMPLES = {
+    "phishbd": [
+        "https://www.google.com",
+        "https://www.microsoft.com",
+        "https://www.wikipedia.org",
+        "https://www.amazon.com",
+        "https://www.bkash.com",
+        "https://www.daraz.com.bd",
+        "https://www.prothomalo.com",
+        "https://github.com",
+    ],
+    "phiusiil": [
+        "https://www.google.com",
+        "https://www.wikipedia.org/wiki/Phishing",
+        "https://github.com/features",
+        "https://www.microsoft.com/en-us/",
+        "https://www.python.org/about/",
+        "https://www.bkash.com",
+    ],
+}
+
+PHISHING_SAMPLES = [
+    "http://nagad-bonus-free-claim.top/login/verify.php",
+    "http://secure-paypal-login.xyz/account/verify",
+    "http://bkash-verify.xyz/login",
+    "http://google.com.secure-login.tk/verify",
+    "http://paypal.com.account-verify.cf/",
+    "http://192.168.1.1/login",
+    "http://free-gift-card.top/claim",
+]
+
+GREEN = "#146c2e"
+RED = "#b00020"
+AMBER = "#a15c00"
+GREY = "#5f6368"
+CARD_BG = "#f4f7fb"
 
 
-def extract_all_possible_features(raw_url: str) -> dict:
-    """Extract lexical & heuristic URL features matching PhishBD_2026 / PhiUSIIL / common features."""
-    url = str(raw_url or "").strip()
-    url_lower = url.lower()
-
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
-        parsed = urlparse("http://" + url)
-    else:
-        parsed = urlparse(url)
-
-    host = (parsed.hostname or "").lower()
-    path = parsed.path or ""
-    query = parsed.query or ""
-
-    parts = [p for p in host.split(".") if p]
-    if len(parts) >= 2:
-        tld = parts[-1]
-        domain = parts[-2]
-        subdomains = parts[:-2]
-    elif len(parts) == 1:
-        tld = ""
-        domain = parts[0]
-        subdomains = []
-    else:
-        tld = ""
-        domain = ""
-        subdomains = []
-
-    url_len = len(url)
-    dom_len = len(domain)
-    sub_len = sum(len(s) for s in subdomains)
-    path_len = len(path)
-    query_len = len(query)
-    digits = sum(1 for c in url if c.isdigit())
-    letters = sum(1 for c in url if c.isalpha())
-    specials = sum(1 for c in url if not c.isalnum())
-    vowels = sum(1 for c in domain if c in "aeiou")
-
-    # Shannon entropy of URL
-    if url_len > 0:
-        probs = np.array([url.count(ch) for ch in set(url)], dtype=float) / url_len
-        entropy_url = float(-np.sum(probs * np.log2(probs)))
-    else:
-        entropy_url = 0.0
-
-    tokens = [t for t in re.split(r"[^a-zA-Z0-9]+", url) if t]
-    token_count = len(tokens)
-    avg_tok_len = float(np.mean([len(t) for t in tokens])) if tokens else 0.0
-    max_tok_len = float(max([len(t) for t in tokens])) if tokens else 0.0
-    num_tokens = sum(1 for t in tokens if t.isdigit())
-
-    has_ip = 1 if re.match(r"^(?:\d{1,3}\.){3}\d{1,3}$", host) else 0
-    is_https = 1 if parsed.scheme.lower() == "https" else 0
-    has_susp = 1 if any(k in url_lower for k in SUSPICIOUS_KEYWORDS) else 0
-    susp_count = sum(1 for k in SUSPICIOUS_KEYWORDS if k in url_lower)
-    query_params = len(parse_qs(query, keep_blank_values=True))
-    is_free_tld = 1 if tld in FREE_TLDS else 0
-    is_bd_tld = 1 if (tld == "bd" or ".bd" in host) else 0
-    has_exe = 1 if any(ext in path.lower() for ext in [".exe", ".zip", ".apk", ".scr", ".bat"]) else 0
-
-    pct_numeric = (digits / url_len * 100.0) if url_len > 0 else 0.0
-    digit_ratio = (digits / url_len) if url_len > 0 else 0.0
-    letter_ratio = (letters / url_len) if url_len > 0 else 0.0
-    dom_vowel_ratio = (vowels / dom_len) if dom_len > 0 else 0.0
-
-    feats = {
-        "url_length": url_len,
-        "domain_length": dom_len,
-        "domain_name_length": dom_len,
-        "subdomain_length": sub_len,
-        "path_length": path_len,
-        "query_length": query_len,
-        "dot_count": url.count("."),
-        "hyphen_count": url.count("-"),
-        "underscore_count": url.count("_"),
-        "slash_count": url.count("/"),
-        "at_count": url.count("@"),
-        "eq_count": url.count("="),
-        "amp_count": url.count("&"),
-        "percent_count": url.count("%"),
-        "digit_count": digits,
-        "number_of_digits": digits,
-        "letter_count": letters,
-        "special_char_count": specials,
-        "subdomain_count": len(subdomains),
-        "path_depth": len([p for p in path.split("/") if p]),
-        "query_param_count": query_params,
-        "tld_length": len(tld),
-        "tld_popularity": 0 if is_free_tld else 1,
-        "suspicious_file_extension": has_exe,
-        "percentage_numeric_chars": pct_numeric,
-        "digit_ratio": digit_ratio,
-        "letter_ratio": letter_ratio,
-        "entropy_url": entropy_url,
-        "url_entropy": entropy_url,
-        "entropy_domain": entropy_url * 0.8,
-        "entropy_subdomain": entropy_url * 0.7,
-        "cv_ratio_url": (specials / letters) if letters > 0 else 0.0,
-        "cv_ratio_domain": (vowels / dom_len) if dom_len > 0 else 0.0,
-        "longest_consonant_run": 3,
-        "token_count": token_count,
-        "avg_token_length": avg_tok_len,
-        "max_token_length": max_tok_len,
-        "numeric_token_count": num_tokens,
-        "min_brand_edit_distance": 5.0,
-        "digit_substitution_score": 0.0,
-        "tld_count_in_url": 1,
-        "consec_digits_domain": 1 if re.search(r"\d{2,}", domain) else 0,
-        "new_path_token_entropy": 0.0,
-        "new_domain_vowel_ratio": dom_vowel_ratio,
-        "new_query_key_count": query_params,
-        "new_susp_word_count": susp_count,
-        "new_url_digit_letter_ratio": (digits / letters) if letters > 0 else 0.0,
-        "has_ip": has_ip,
-        "has_ip_address": has_ip,
-        "is_https": is_https,
-        "https_flag": is_https,
-        "has_at": 1 if "@" in url else 0,
-        "has_double_slash": 1 if "//" in url[8:] else 0,
-        "has_port": 1 if parsed.port is not None else 0,
-        "is_shortened": 0,
-        "has_http_in_domain": 1 if "http" in host else 0,
-        "has_suspicious_words": has_susp,
-        "domain_has_digit": 1 if any(c.isdigit() for c in domain) else 0,
-        "domain_has_hyphen": 1 if "-" in domain else 0,
-        "has_fragment": 1 if parsed.fragment else 0,
-        "has_repeated_tokens": 0,
-        "bd_brand_in_url": 1 if any(b in url_lower for b in ["bkash", "nagad", "rocket", "dbbl", "brac"]) else 0,
-        "bd_brand_in_sub_not_domain": 0,
-        "bd_brand_in_path_not_domain": 0,
-        "bd_gov_keyword": 1 if "gov" in url_lower else 0,
-        "is_free_tld": is_free_tld,
-        "is_bd_tld": is_bd_tld,
-        "bd_brand_free_tld": 0,
-        "is_typosquatting": 0,
-        "has_repeated_chars": 1 if re.search(r"(.)\1\1", url_lower) else 0,
-        "has_punycode": 1 if "xn--" in url_lower else 0,
-        "has_redirect_param": 1 if any(k in query.lower() for k in ["url=", "next=", "redirect="]) else 0,
-        "has_base64": 0,
-        "multiple_tlds": 0,
-        "has_hex_encoding": 1 if "%" in url else 0,
-        "has_login_path": 1 if any(k in path.lower() for k in ["login", "signin", "verify", "auth"]) else 0,
-        "new_tld_is_bd": 1 if tld == "bd" else 0,
-        "new_brand_in_query": 0,
-        "new_has_encoded_chars": 1 if "%" in url else 0,
-        "new_path_has_exe": has_exe,
-        "new_subdomain_is_ip_like": 0,
-    }
-    return feats
-
-
-def get_risk_tier(score: float) -> str:
-    if score < 25.0:
-        return "Low"
-    if score < 55.0:
-        return "Medium"
-    if score < 80.0:
-        return "High"
-    return "Critical"
-
-
-class PhishingDesktopApp:
+class PhishingDetectorApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Phishing URL Detector & Risk Assessment (PhishBD_2026 & PhiUSIIL)")
-        self.root.geometry("760x540")
-        self.root.configure(padx=16, pady=14)
+        self.root.title("Phishing URL Detection System")
+        self.root.geometry("980x700")
+        self.root.minsize(860, 600)
 
+        self.dataset_var = tk.StringVar(value=DATASET_CHOICES[0])
+        self.model_var = tk.StringVar(value=MODEL_CHOICES[0])
+        self.url_var = tk.StringVar(value="https://www.google.com")
+        self.safe_sample_var = tk.StringVar()
+        self.phish_sample_var = tk.StringVar()
+
+        self.verdict_var = tk.StringVar(value="No URL checked yet")
+        self.prob_var = tk.StringVar(value="-")
+        self.risk_var = tk.StringVar(value="-")
+        self.tier_var = tk.StringVar(value="-")
+        self.status_var = tk.StringVar(value="Ready.")
+        self.model_status_var = tk.StringVar(value="")
+
+        self._configure_style()
         self._build_ui()
+        self._on_dataset_change()
+        self._clear_result_display()
+        self.url_entry.focus_set()
+
+    def _configure_style(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Header.TLabel", font=("Segoe UI", 16, "bold"))
+        style.configure("SubHeader.TLabel", font=("Segoe UI", 9), foreground=GREY)
+        style.configure("Field.TLabel", font=("Segoe UI", 9, "bold"))
+        style.configure("CardValue.TLabel", font=("Segoe UI", 15, "bold"))
+        style.configure("CardTitle.TLabel", font=("Segoe UI", 8), foreground=GREY)
+        style.configure("TLabelframe.Label", font=("Segoe UI", 9, "bold"))
+        style.configure("TCheckbutton", font=("Segoe UI", 9))
 
     def _build_ui(self) -> None:
-        title_lbl = tk.Label(
-            self.root,
-            text="Phishing URL Detection & Risk Assessment System",
-            font=("Segoe UI", 15, "bold"),
+        outer = ttk.Frame(self.root, padding=(18, 14))
+        outer.grid(row=0, column=0, sticky="nsew")
+        self.root.rowconfigure(0, weight=1)
+        self.root.columnconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+
+        ttk.Label(outer, text="Phishing URL Detection", style="Header.TLabel").grid(
+            row=0, column=0, sticky="w"
         )
-        title_lbl.pack(anchor="w")
+        ttk.Label(
+            outer,
+            text="Paste a URL and check it with the selected model. The page is never opened.",
+            style="SubHeader.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(1, 12))
 
-        sub_lbl = tk.Label(
-            self.root,
-            text="Standalone ML Desktop App (GA Feature Selection + Logistic Regression / RF / SVM / XGBoost)",
-            font=("Segoe UI", 9),
-            fg="#555555",
+        self._build_model_frame(outer).grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self._build_url_frame(outer).grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        self._build_result_frame(outer).grid(row=4, column=0, sticky="nsew")
+        outer.rowconfigure(4, weight=1)
+
+        ttk.Separator(outer, orient="horizontal").grid(
+            row=5, column=0, sticky="ew", pady=(10, 6)
         )
-        sub_lbl.pack(anchor="w", pady=(0, 10))
+        ttk.Label(
+            outer,
+            textvariable=self.status_var,
+            style="SubHeader.TLabel",
+            anchor="w",
+        ).grid(row=6, column=0, sticky="ew")
 
-        # Controls frame
-        ctrl_frame = tk.Frame(self.root)
-        ctrl_frame.pack(fill="x", pady=4)
+    def _build_model_frame(self, parent: ttk.Frame) -> ttk.Frame:
+        frame = ttk.Frame(parent)
+        frame.columnconfigure(3, weight=1)
 
-        tk.Label(ctrl_frame, text="Dataset Profile:", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w")
-        self.dataset_var = tk.StringVar(value="PhishBD_2026")
-        ds_combo = ttk.Combobox(
-            ctrl_frame,
+        ttk.Label(frame, text="Dataset", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+        self.dataset_combo = ttk.Combobox(
+            frame,
             textvariable=self.dataset_var,
-            values=["PhishBD_2026", "PhiUSIIL"],
+            values=DATASET_CHOICES,
             state="readonly",
             width=18,
         )
-        ds_combo.grid(row=0, column=1, padx=(8, 20), sticky="w")
+        self.dataset_combo.grid(row=0, column=1, sticky="w", padx=(8, 24))
+        self.dataset_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_dataset_change())
 
-        tk.Label(ctrl_frame, text="ML Model:", font=("Segoe UI", 10, "bold")).grid(row=0, column=2, sticky="w")
-        self.model_var = tk.StringVar(value="XGBoost")
-        model_combo = ttk.Combobox(
-            ctrl_frame,
+        ttk.Label(frame, text="Model", style="Field.TLabel").grid(row=0, column=2, sticky="w")
+        self.model_combo = ttk.Combobox(
+            frame,
             textvariable=self.model_var,
-            values=["XGBoost", "Random_Forest", "Logistic_Regression", "SVM"],
+            values=MODEL_CHOICES,
             state="readonly",
             width=20,
         )
-        model_combo.grid(row=0, column=3, padx=(8, 0), sticky="w")
+        self.model_combo.grid(row=0, column=3, sticky="w", padx=(8, 0))
+        self.model_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_model_status())
 
-        # URL input frame
-        url_frame = tk.LabelFrame(self.root, text="Target URL Input", font=("Segoe UI", 10, "bold"), padx=10, pady=8)
-        url_frame.pack(fill="x", pady=10)
+        self.model_status_label = ttk.Label(
+            frame,
+            textvariable=self.model_status_var,
+            style="SubHeader.TLabel",
+        )
+        self.model_status_label.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        return frame
 
-        self.url_entry = tk.Entry(url_frame, font=("Consolas", 11))
-        self.url_entry.pack(fill="x", pady=(0, 8))
-        self.url_entry.insert(0, "http://bkash-verify-login-update.xyz/auth/confirm")
+    def _build_url_frame(self, parent: ttk.Frame) -> ttk.Frame:
+        frame = ttk.Frame(parent)
+        frame.columnconfigure(1, weight=1)
 
-        btn_row = tk.Frame(url_frame)
-        btn_row.pack(fill="x")
+        ttk.Label(frame, text="URL", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+        self.url_entry = ttk.Entry(frame, textvariable=self.url_var, font=("Consolas", 11))
+        self.url_entry.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+        self.url_entry.bind("<Return>", lambda _e: self.check_url())
 
-        tk.Button(
-            btn_row,
-            text="Analyze URL & Risk",
-            font=("Segoe UI", 10, "bold"),
-            bg="#1f6feb",
-            fg="white",
-            padx=14,
-            pady=4,
-            command=self.analyze_url,
-        ).pack(side="left")
+        button_row = ttk.Frame(frame)
+        button_row.grid(row=0, column=2, sticky="e")
+        self.check_button = ttk.Button(button_row, text="Check URL", command=self.check_url)
+        self.check_button.pack(side="left")
+        self.compare_button = ttk.Button(
+            button_row,
+            text="Compare all models",
+            command=self.compare_models,
+        )
+        self.compare_button.pack(side="left", padx=(8, 0))
 
-        tk.Button(
-            btn_row,
-            text="Sample Phish URL",
-            font=("Segoe UI", 9),
-            padx=8,
-            pady=4,
-            command=lambda: self._set_sample("http://nagad-bonus-free-claim.top/login/verify.php"),
-        ).pack(side="left", padx=(10, 0))
+        samples = ttk.Frame(frame)
+        samples.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        samples.columnconfigure(2, weight=1)
+        samples.columnconfigure(5, weight=1)
 
-        tk.Button(
-            btn_row,
-            text="Sample Safe URL",
-            font=("Segoe UI", 9),
-            padx=8,
-            pady=4,
-            command=lambda: self._set_sample("https://www.google.com"),
-        ).pack(side="left", padx=(8, 0))
+        ttk.Label(samples, text="Safe", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+        self.safe_combo = ttk.Combobox(
+            samples, textvariable=self.safe_sample_var, state="readonly", width=42
+        )
+        self.safe_combo.grid(row=0, column=1, sticky="w", padx=(8, 6))
+        ttk.Button(samples, text="Load", command=self._load_safe_sample).grid(
+            row=0, column=2, sticky="w"
+        )
 
-        # Result box
-        res_frame = tk.LabelFrame(self.root, text="Detection & Risk Assessment Output", font=("Segoe UI", 10, "bold"), padx=10, pady=8)
-        res_frame.pack(fill="both", expand=True, pady=6)
+        ttk.Label(samples, text="Phishing", style="Field.TLabel").grid(
+            row=0, column=3, sticky="w", padx=(18, 0)
+        )
+        self.phish_combo = ttk.Combobox(
+            samples, textvariable=self.phish_sample_var, state="readonly", width=42
+        )
+        self.phish_combo.grid(row=0, column=4, sticky="w", padx=(8, 6))
+        ttk.Button(samples, text="Load", command=self._load_phish_sample).grid(
+            row=0, column=5, sticky="w"
+        )
+        ttk.Button(samples, text="Clear", command=self.clear).grid(
+            row=0, column=6, sticky="e", padx=(12, 0)
+        )
+        return frame
 
-        self.result_text = tk.Text(res_frame, font=("Consolas", 10), height=14, wrap="word")
-        self.result_text.pack(fill="both", expand=True)
+    def _build_result_frame(self, parent: ttk.Frame) -> ttk.Frame:
+        frame = ttk.Frame(parent)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(3, weight=1)
 
-    def _set_sample(self, sample_url: str) -> None:
-        self.url_entry.delete(0, tk.END)
-        self.url_entry.insert(0, sample_url)
-        self.analyze_url()
+        self.verdict_label = tk.Label(
+            frame,
+            textvariable=self.verdict_var,
+            font=("Segoe UI", 20, "bold"),
+            fg=GREY,
+            anchor="w",
+        )
+        self.verdict_label.grid(row=0, column=0, sticky="w")
 
-    def analyze_url(self) -> None:
-        raw_url = self.url_entry.get().strip()
-        if not raw_url:
-            messagebox.showwarning("Input Required", "Please enter a URL to analyze.")
+        cards = ttk.Frame(frame)
+        cards.grid(row=1, column=0, sticky="ew", pady=(8, 10))
+        for index in range(3):
+            cards.columnconfigure(index, weight=1, uniform="cards")
+        self.prob_value_label = self._make_card(cards, 0, "Phishing probability", self.prob_var)
+        self.risk_value_label = self._make_card(cards, 1, "Risk score (0-100)", self.risk_var)
+        self.tier_value_label = self._make_card(cards, 2, "Risk tier", self.tier_var)
+
+        ttk.Label(frame, text="Top signals", style="Field.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(0, 4)
+        )
+        self.signals_text = tk.Text(
+            frame,
+            height=8,
+            wrap="word",
+            state="disabled",
+            relief="solid",
+            borderwidth=1,
+            background=CARD_BG,
+            font=("Consolas", 9),
+        )
+        self.signals_text.grid(row=3, column=0, sticky="nsew")
+
+        self.warnings_label = ttk.Label(
+            frame,
+            text="",
+            style="SubHeader.TLabel",
+            foreground=AMBER,
+            wraplength=940,
+            justify="left",
+        )
+        self.warnings_label.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        return frame
+
+    def _make_card(
+        self, parent: ttk.Frame, column: int, title: str, value_var: tk.StringVar
+    ) -> ttk.Label:
+        card = tk.Frame(parent, background=CARD_BG, highlightthickness=1, highlightbackground="#d7dee8")
+        card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
+        ttk.Label(card, text=title, style="CardTitle.TLabel", background=CARD_BG).pack(
+            anchor="w", padx=10, pady=(8, 0)
+        )
+        value = ttk.Label(card, textvariable=value_var, style="CardValue.TLabel", background=CARD_BG)
+        value.pack(anchor="w", padx=10, pady=(0, 8))
+        return value
+
+    def _dataset_key(self) -> str:
+        return DATASET_KEYS[self.dataset_var.get()]
+
+    def _model_key(self) -> str:
+        return MODEL_KEYS[self.model_var.get()]
+
+    def _on_dataset_change(self) -> None:
+        dataset_key = self._dataset_key()
+        self.safe_combo["values"] = SAFE_SAMPLES[dataset_key]
+        self.safe_sample_var.set(SAFE_SAMPLES[dataset_key][0])
+        self.phish_combo["values"] = PHISHING_SAMPLES
+        self.phish_sample_var.set(PHISHING_SAMPLES[0])
+        self._refresh_model_status()
+        self._clear_result_display()
+
+    def _refresh_model_status(self) -> None:
+        dataset_key = self._dataset_key()
+        model_key = self._model_key()
+        try:
+            report = inspect_bundle(dataset_key, model_key)
+        except PredictionError as exc:
+            self.model_status_var.set(
+                f"Model unavailable. Run: .\\venv\\Scripts\\python.exe src\\run_pipeline.py ({exc})"
+            )
+            self.model_status_label.configure(foreground=RED)
             return
 
-        ds_name = self.dataset_var.get()
-        ds_key = "phishbd" if ds_name == "PhishBD_2026" else "phiusiil"
-        model_name = self.model_var.get()
+        if report["compatible"]:
+            if dataset_key == "phishbd":
+                dataset_note = "PhishBD_2026 (bare-domain benign data)"
+            else:
+                dataset_note = "PhiUSIIL (recommended)"
+            text = (
+                f"{dataset_note} | {model_key} | "
+                f"{report['selected_feature_count']}/{report['schema_feature_count']} features | "
+                f"1 = phishing"
+            )
+            self.model_status_label.configure(foreground=GREEN)
+        else:
+            text = (
+                "This model file is not compatible. Run: "
+                ".\\venv\\Scripts\\python.exe src\\run_pipeline.py"
+            )
+            self.model_status_label.configure(foreground=RED)
+        self.model_status_var.set(text)
 
-        model_path = MODELS_DIR / f"{ds_key}_{model_name}.joblib"
-        if not model_path.exists():
-            messagebox.showerror(
-                "Model Missing",
-                f"Trained model not found: {model_path}\nPlease run src/model_training.py first.",
+    def _load_safe_sample(self) -> None:
+        value = self.safe_sample_var.get()
+        if value:
+            self.url_var.set(value)
+            self.url_entry.focus_set()
+
+    def _load_phish_sample(self) -> None:
+        value = self.phish_sample_var.get()
+        if value:
+            self.url_var.set(value)
+            self.url_entry.focus_set()
+
+    def clear(self) -> None:
+        self.url_var.set("")
+        self._clear_result_display()
+        self._set_status("Cleared.")
+        self.url_entry.focus_set()
+
+    def check_url(self) -> None:
+        url = self.url_var.get().strip()
+        if not url:
+            self._show_error("No URL entered", "Please type or paste a URL first.")
+            self.url_entry.focus_set()
+            return
+
+        dataset_key = self._dataset_key()
+        model_key = self._model_key()
+        self._set_status(f"Checking with {self.dataset_var.get()} / {self.model_var.get()} ...")
+        self.root.update_idletasks()
+
+        try:
+            result = predict_url(url, dataset_key, model_key)
+        except PredictionError as exc:
+            self._show_error("Cannot check this URL", str(exc))
+            return
+        except Exception as exc:
+            self._show_error(
+                "Unexpected error",
+                f"{type(exc).__name__}: {exc}\n\n"
+                "Run `.\\venv\\Scripts\\python.exe src\\validate_system.py` to check the installation.",
             )
             return
 
-        bundle = joblib.load(model_path)
-        model = bundle["model"]
-        features = list(bundle["features"])
-        scaler = bundle["scaler"]
-        full_feature_names = list(scaler.feature_names_in_) if hasattr(scaler, "feature_names_in_") else features
-
-        all_feats = extract_all_possible_features(raw_url)
-
-        # Build full feature vector in exact scaler training order, then scale, then pick GA features
-        full_row = pd.DataFrame(
-            [[all_feats.get(col, 0.0) for col in full_feature_names]],
-            columns=full_feature_names,
-        )
-        full_scaled = pd.DataFrame(scaler.transform(full_row), columns=full_feature_names)
-        X_selected = full_scaled[features].to_numpy()
-
-        pred_class = int(model.predict(X_selected)[0])
-        prob_phish = float(model.predict_proba(X_selected)[0][1]) if hasattr(model, "predict_proba") else float(pred_class)
-        risk_score = round(float(np.clip(prob_phish * 100.0, 0.0, 100.0)), 2)
-        risk_tier = get_risk_tier(risk_score)
-
-        verdict = "PHISHING URL (High Alert)" if pred_class == 1 else "LEGITIMATE URL (Likely Safe)"
-
-        # Top contributing scaled features by absolute magnitude
-        contrib = pd.Series(full_scaled[features].iloc[0].to_dict()).abs().sort_values(ascending=False).head(6)
-        contrib_lines = "\n".join([f"  - {k}: scaled_val={full_scaled[k].iloc[0]:+.3f} (|z|={v:.3f})" for k, v in contrib.items()])
-
-        output = (
-            f"URL Analyzed : {raw_url}\n"
-            f"Profile / Model: {ds_name} | {model_name} ({len(features)} GA features)\n"
-            f"---------------------------------------------------------------------\n"
-            f"Verdict      : {verdict}\n"
-            f"Phishing Prob: {prob_phish * 100:.2f}%\n"
-            f"Risk Score   : {risk_score:.2f} / 100\n"
-            f"Risk Tier    : {risk_tier}\n"
-            f"---------------------------------------------------------------------\n"
-            f"Top Active Lexical Signals:\n{contrib_lines}\n"
+        self._show_result(result)
+        self._set_status(
+            f"Checked at {datetime.now().strftime('%H:%M:%S')} with "
+            f"{result.dataset} / {result.model_name}."
         )
 
-        self.result_text.delete("1.0", tk.END)
-        self.result_text.insert(tk.END, output)
+    def compare_models(self) -> None:
+        url = self.url_var.get().strip()
+        if not url:
+            self._show_error("No URL entered", "Please type or paste a URL first.")
+            self.url_entry.focus_set()
+            return
+
+        dataset_key = self._dataset_key()
+        self._set_status(f"Comparing all four models on {self.dataset_var.get()} ...")
+        self.root.update_idletasks()
+
+        try:
+            results = predict_all_models(url, dataset_key)
+            verdict, votes = consensus_verdict(results)
+        except PredictionError as exc:
+            self._show_error("Cannot compare models", str(exc))
+            return
+        except Exception as exc:
+            self._show_error(
+                "Unexpected error",
+                f"{type(exc).__name__}: {exc}\n\n"
+                "Run `.\\venv\\Scripts\\python.exe src\\validate_system.py` to check the installation.",
+            )
+            return
+
+        self._show_comparison(results, verdict, votes)
+        self._set_status(
+            f"Compared all four models at {datetime.now().strftime('%H:%M:%S')} "
+            f"for {DATASETS[dataset_key]}."
+        )
+
+    def _show_comparison(
+        self,
+        results: list[PredictionResult],
+        verdict: str,
+        votes: int,
+    ) -> None:
+        colour = {
+            "PHISHING": RED,
+            "LEGITIMATE": GREEN,
+            "NEEDS REVIEW": AMBER,
+        }.get(verdict, GREY)
+
+        probabilities = [r.phishing_probability for r in results]
+        scores = [r.risk_score for r in results]
+        tiers = [r.risk_tier for r in results]
+        highest_tier = max(tiers, key=self._tier_rank)
+
+        self.verdict_var.set(verdict)
+        self.verdict_label.configure(fg=colour)
+        self.prob_var.set(
+            f"{min(probabilities) * 100:.2f}% - {max(probabilities) * 100:.2f}%"
+        )
+        self.risk_var.set(f"{min(scores):.2f} - {max(scores):.2f} / 100")
+        self.tier_var.set(
+            highest_tier if len(set(tiers)) == 1 else f"Mixed ({highest_tier} max)"
+        )
+        self.tier_value_label.configure(foreground=self._tier_colour(highest_tier))
+
+        lines = [
+            (
+                f"Dataset: {results[0].dataset} | {len(results)} models | "
+                "3-4 = PHISHING, 0-1 = LEGITIMATE, 2 = NEEDS REVIEW"
+            ),
+            "",
+            f"{'Model':<20s} {'Verdict':<14s} {'Probability':>12s} {'Risk':>8s}  Tier",
+            "-" * 74,
+        ]
+        for result in results:
+            lines.append(
+                f"{result.model_name:<20s} {result.verdict:<14s} "
+                f"{result.phishing_probability * 100:>11.2f}% "
+                f"{result.risk_score:>7.2f}  {result.risk_tier}"
+            )
+        lines.append("")
+        lines.append(
+            f"Consensus: {verdict} ({votes}/{len(results)} models say phishing)"
+        )
+        if verdict == "NEEDS REVIEW":
+            lines.append(
+                "The models disagree. Do not treat this URL as definitely safe "
+                "or definitely phishing; verify it manually."
+            )
+        self._set_text(self.signals_text, "\n".join(lines))
+
+        warnings = []
+        if verdict == "NEEDS REVIEW":
+            warnings.append(
+                "Split vote: the models disagree, so verify this URL manually."
+            )
+        if results[0].dataset_key == "phishbd":
+            parsed_path = urlparse(results[0].url).path.strip("/")
+            if parsed_path:
+                warnings.append(
+                    "PhishBD benign URLs are mostly bare domains; prefer PhiUSIIL for paths."
+                )
+        self.warnings_label.configure(
+            text=("Note: " + " ".join(warnings)) if warnings else "",
+            foreground=AMBER,
+        )
+
+    def _show_result(self, result: PredictionResult) -> None:
+        if result.is_phishing:
+            verdict = "PHISHING"
+            colour = RED
+        else:
+            verdict = "LEGITIMATE"
+            colour = GREEN
+
+        self.verdict_var.set(verdict)
+        self.verdict_label.configure(fg=colour)
+        self.prob_var.set(f"{result.phishing_probability * 100:.2f}%")
+        self.risk_var.set(f"{result.risk_score:.2f} / 100")
+        self.tier_var.set(result.risk_tier)
+        self.tier_value_label.configure(foreground=self._tier_colour(result.risk_tier))
+
+        lines = []
+        for name, value, deviation in result.top_signals:
+            lines.append(f"- {name:<28s} value = {value:>10.4f}   |z| = {deviation:6.2f}")
+        if not lines:
+            lines.append("No signal details available for this model.")
+        self._set_text(self.signals_text, "\n".join(lines))
+
+        warnings = list(result.warnings)
+        if result.dataset_key == "phishbd":
+            parsed_path = urlparse(result.url).path.strip("/")
+            if parsed_path:
+                warnings.append(
+                    "PhishBD benign URLs are mostly bare domains; prefer PhiUSIIL for paths."
+                )
+        self.warnings_label.configure(
+            text=("Note: " + " ".join(warnings)) if warnings else "",
+            foreground=AMBER,
+        )
+
+    def _clear_result_display(self) -> None:
+        self.verdict_var.set("No URL checked yet")
+        self.verdict_label.configure(fg=GREY)
+        self.prob_var.set("-")
+        self.risk_var.set("-")
+        self.tier_var.set("-")
+        self.tier_value_label.configure(foreground=GREY)
+        self._set_text(self.signals_text, "")
+        self.warnings_label.configure(text="")
+
+    TIER_ORDER = {"Low": 0, "Medium": 1, "High": 2, "Critical": 3}
+
+    @classmethod
+    def _tier_rank(cls, tier: str) -> int:
+        return cls.TIER_ORDER.get(tier, -1)
+
+    @staticmethod
+    def _tier_colour(tier: str) -> str:
+        return {
+            "Low": GREEN,
+            "Medium": AMBER,
+            "High": "#c05600",
+            "Critical": RED,
+        }.get(tier, GREY)
+
+    def _set_text(self, widget: tk.Text, text: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def _set_status(self, message: str) -> None:
+        self.status_var.set(message)
+
+    def _show_error(self, title: str, message: str) -> None:
+        self._set_status(f"Error: {title}")
+        messagebox.showerror(title, message, parent=self.root)
 
 
 def main() -> None:
     root = tk.Tk()
-    PhishingDesktopApp(root)
+    PhishingDetectorApp(root)
     root.mainloop()
 
 

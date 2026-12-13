@@ -11,7 +11,6 @@ GRAPHS_DIR = BASE_DIR / "results" / "graphs"
 
 
 def find_dataset_file(folder: Path, preferred_names: list[str]) -> Path:
-    """Find CSV or Excel file inside the given dataset folder."""
     for name in preferred_names:
         candidate = folder / name
         if candidate.exists():
@@ -24,7 +23,6 @@ def find_dataset_file(folder: Path, preferred_names: list[str]) -> Path:
 
 
 def load_table(file_path: Path) -> pd.DataFrame:
-    """Load CSV or Excel dataset."""
     suffix = file_path.suffix.lower()
     if suffix == ".csv":
         return pd.read_csv(file_path, low_memory=False)
@@ -34,7 +32,6 @@ def load_table(file_path: Path) -> pd.DataFrame:
 
 
 def inspect_dataset(name: str, df: pd.DataFrame, target_col: str) -> dict:
-    """Print dataset details and save summary table."""
     print("\n" + "=" * 65)
     print(f"DATASET SUMMARY: {name}")
     print("=" * 65)
@@ -77,7 +74,6 @@ def inspect_dataset(name: str, df: pd.DataFrame, target_col: str) -> dict:
 
 
 def save_class_distribution_plot(phishbd_df: pd.DataFrame, phiusiil_df: pd.DataFrame) -> None:
-    """Save a simple side-by-side bar chart of target labels."""
     GRAPHS_DIR.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
 
@@ -85,14 +81,14 @@ def save_class_distribution_plot(phishbd_df: pd.DataFrame, phiusiil_df: pd.DataF
         s1 = phishbd_df["label"].fillna("Missing").astype(str).value_counts()
         sns.barplot(x=s1.index, y=s1.values, ax=axes[0])
         axes[0].set_title("PhishBD_2026 Label Counts")
-        axes[0].set_xlabel("label")
+        axes[0].set_xlabel("label (1 = phishing)")
         axes[0].set_ylabel("Count")
 
-    if "ClassLabel" in phiusiil_df.columns:
-        s2 = phiusiil_df["ClassLabel"].fillna("Missing").astype(str).value_counts()
+    if "label" in phiusiil_df.columns:
+        s2 = phiusiil_df["label"].fillna("Missing").astype(str).value_counts()
         sns.barplot(x=s2.index, y=s2.values, ax=axes[1])
-        axes[1].set_title("PhiUSIIL ClassLabel Counts")
-        axes[1].set_xlabel("ClassLabel")
+        axes[1].set_title("PhiUSIIL Label Counts (harmonised)")
+        axes[1].set_xlabel("label (1 = phishing)")
         axes[1].set_ylabel("Count")
 
     plt.tight_layout()
@@ -105,8 +101,8 @@ def save_class_distribution_plot(phishbd_df: pd.DataFrame, phiusiil_df: pd.DataF
 def main() -> None:
     TABLES_DIR.mkdir(parents=True, exist_ok=True)
 
-    phishbd_file = find_dataset_file(PHISHBD_DIR, ["PhishBD_2026_73_features.csv"])
-    phiusiil_file = find_dataset_file(PHIUSIIL_DIR, ["url_features_extracted1.csv"])
+    phishbd_file = find_dataset_file(PHISHBD_DIR, ["PhishBD_2026_canonical.csv"])
+    phiusiil_file = find_dataset_file(PHIUSIIL_DIR, ["PhiUSIIL_canonical.csv"])
 
     print(f"Loading PhishBD_2026 from: {phishbd_file}")
     phishbd_df = load_table(phishbd_file)
@@ -115,7 +111,12 @@ def main() -> None:
     phiusiil_df = load_table(phiusiil_file)
 
     row1 = inspect_dataset("PhishBD_2026", phishbd_df, "label")
-    row2 = inspect_dataset("PhiUSIIL", phiusiil_df, "ClassLabel")
+    row2 = inspect_dataset("PhiUSIIL", phiusiil_df, "label")
+
+    row1["label_source"] = "original label column (1 = phishing)"
+    row2["label_source"] = (
+        "original ClassLabel inverted (original 1 = legitimate, 0 = phishing)"
+    )
 
     summary_df = pd.DataFrame([row1, row2])
     summary_path = TABLES_DIR / "step2_dataset_summary.csv"
